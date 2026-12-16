@@ -20,23 +20,23 @@ use crate::update::new::ref_cell_ext::RefCellExt as _;
 use crate::update::new::steps::IndexingStep;
 use crate::update::new::thread_local::{FullySend, MostlySend, ThreadLocal};
 use crate::update::new::{DocumentChange, DocumentIdentifiers};
-use crate::update::GrenadParameters;
+use crate::update::IndexerMemorySettings;
 use crate::{lat_lng_to_xyz, DocumentId, Error, GeoPoint, Index, InternalError, Result, UserError};
 
 pub mod cellulite;
 
 pub struct GeoExtractor {
-    grenad_parameters: GrenadParameters,
+    memory_settings: IndexerMemorySettings,
 }
 
 impl GeoExtractor {
     pub fn new(
         rtxn: &RoTxn,
         index: &Index,
-        grenad_parameters: GrenadParameters,
+        memory_settings: IndexerMemorySettings,
     ) -> Result<Option<Self>> {
         if index.is_geo_enabled(rtxn)? {
-            Ok(Some(GeoExtractor { grenad_parameters }))
+            Ok(Some(GeoExtractor { memory_settings }))
         } else {
             Ok(None)
         }
@@ -211,7 +211,7 @@ impl<'extractor> Extractor<'extractor> for GeoExtractor {
     ) -> Result<()> {
         let rtxn = &context.rtxn;
         let index = context.index;
-        let max_memory = self.grenad_parameters.max_memory_by_thread();
+        let max_memory = self.memory_settings.max_memory_by_thread();
         let db_fields_ids_map = context.db_fields_ids_map;
         let mut data_ref = context.data.borrow_mut_or_yield();
 

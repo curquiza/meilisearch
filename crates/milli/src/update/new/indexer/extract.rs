@@ -307,7 +307,7 @@ where
     }
 
     'geo: {
-        let Some(extractor) = GeoExtractor::new(&rtxn, index, *indexing_context.grenad_parameters)?
+        let Some(extractor) = GeoExtractor::new(&rtxn, index, *indexing_context.memory_settings)?
         else {
             break 'geo;
         };

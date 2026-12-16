@@ -37,7 +37,7 @@ use crate::proximity::ProximityPrecision;
 use crate::update::new::steps::IndexingStep;
 use crate::update::new::steps::{PostProcessingWords, SettingsIndexerStep};
 use crate::update::settings::SettingsDelta;
-use crate::update::{GrenadParameters, WordsPrefixesFst};
+use crate::update::{IndexerMemorySettings, WordsPrefixesFst};
 use crate::vector::settings::{EmbedderAction, RemoveFragments, WriteBackToDocuments};
 use crate::vector::{Embedder, RuntimeEmbedders, VectorStore};
 use crate::{
@@ -72,7 +72,7 @@ pub fn index<'pl, 'indexer, 'index, DC>(
     wtxn: &mut RwTxn,
     index: &'index Index,
     pool: &ThreadPoolNoAbort,
-    grenad_parameters: GrenadParameters,
+    memory_settings: IndexerMemorySettings,
     db_fields_ids_map: &'indexer FieldsIdsMap,
     new_fields_ids_map: FieldsIdsMap,
     new_primary_key: Option<PrimaryKey<'pl>>,
@@ -90,10 +90,10 @@ where
     let mut bbbuffers = Vec::new();
     let finished_extraction = AtomicBool::new(false);
 
-    let vector_memory = grenad_parameters.max_memory;
+    let vector_memory = memory_settings.max_memory;
 
-    let (grenad_parameters, total_bbbuffer_capacity) =
-        indexer_memory_settings(pool.current_num_threads(), grenad_parameters);
+    let (memory_settings, total_bbbuffer_capacity) =
+        indexer_memory_settings(pool.current_num_threads(), memory_settings);
 
     let (extractor_sender, writer_receiver) = pool
         .install(|| extractor_writer_bbqueue(&mut bbbuffers, total_bbbuffer_capacity, 1000))
@@ -114,7 +114,7 @@ where
         fields_ids_map_store: &fields_ids_map_store,
         must_stop_processing,
         progress,
-        grenad_parameters: &grenad_parameters,
+        memory_settings: &memory_settings,
         embedder_failure_modes,
     };
 
@@ -255,7 +255,7 @@ pub fn reindex<'indexer, 'index, SD>(
     wtxn: &mut RwTxn<'index>,
     index: &'index Index,
     pool: &ThreadPoolNoAbort,
-    grenad_parameters: GrenadParameters,
+    memory_settings: IndexerMemorySettings,
     settings_delta: &'indexer SD,
     must_stop_processing: &'indexer MustStopProcessing,
     progress: &'indexer Progress,
@@ -306,10 +306,10 @@ where
     let mut bbbuffers = Vec::new();
     let finished_extraction = AtomicBool::new(false);
 
-    let vector_memory = grenad_parameters.max_memory;
+    let vector_memory = memory_settings.max_memory;
 
-    let (grenad_parameters, total_bbbuffer_capacity) =
-        indexer_memory_settings(pool.current_num_threads(), grenad_parameters);
+    let (memory_settings, total_bbbuffer_capacity) =
+        indexer_memory_settings(pool.current_num_threads(), memory_settings);
 
     let (extractor_sender, writer_receiver) = pool
         .install(|| extractor_writer_bbqueue(&mut bbbuffers, total_bbbuffer_capacity, 1000))
@@ -331,7 +331,7 @@ where
         fields_ids_map_store: &fields_ids_map_store,
         must_stop_processing,
         progress,
-        grenad_parameters: &grenad_parameters,
+        memory_settings: &memory_settings,
         embedder_failure_modes,
     };
 
@@ -1154,14 +1154,14 @@ fn delete_old_fid_word_count_docids(
 
 fn indexer_memory_settings(
     current_num_threads: usize,
-    grenad_parameters: GrenadParameters,
-) -> (GrenadParameters, usize) {
+    memory_settings: IndexerMemorySettings,
+) -> (IndexerMemorySettings, usize) {
     // We reduce the actual memory used to 5%. The reason we do this here and not in Meilisearch
     // is because we still use the old indexer for the settings and it is highly impacted by the
     // max memory. So we keep the changes here and will remove these changes once we use the new
     // indexer to also index settings. Related to #5125 and #5141.
-    let grenad_parameters =
-        GrenadParameters { max_memory: grenad_parameters.max_memory.map(|mm| mm * 5 / 100) };
+    let memory_settings =
+        IndexerMemorySettings { max_memory: memory_settings.max_memory.map(|mm| mm * 5 / 100) };
 
     // 5% percent of the allocated memory for the extractors, or min 100MiB
     // 5% percent of the allocated memory for the bbqueues, or min 50MiB
@@ -1171,17 +1171,17 @@ fn indexer_memory_settings(
     // 50 MiB
     let minimum_total_extractors_capacity = minimum_total_bbbuffer_capacity * 2;
 
-    let (grenad_parameters, total_bbbuffer_capacity) = grenad_parameters.max_memory.map_or(
+    let (memory_settings, total_bbbuffer_capacity) = memory_settings.max_memory.map_or(
         (
-            GrenadParameters { max_memory: Some(minimum_total_extractors_capacity) },
+            IndexerMemorySettings { max_memory: Some(minimum_total_extractors_capacity) },
             minimum_total_bbbuffer_capacity,
         ), // 100 MiB by thread by default
         |max_memory| {
             let total_bbbuffer_capacity = max_memory.max(minimum_total_bbbuffer_capacity);
-            let new_grenad_parameters = GrenadParameters {
+            let new_memory_settings = IndexerMemorySettings {
                 max_memory: Some(max_memory.max(minimum_total_extractors_capacity)),
             };
-            (new_grenad_parameters, total_bbbuffer_capacity)
+            (new_memory_settings, total_bbbuffer_capacity)
         },
     );
 
@@ -1190,9 +1190,9 @@ fn indexer_memory_settings(
             "Indexation allocated memory metrics - \
             Total BBQueue size: {total_bbbuffer_capacity}, \
             Total extractor memory: {:?}",
-            grenad_parameters.max_memory,
+            memory_settings.max_memory,
         );
     });
 
-    (grenad_parameters, total_bbbuffer_capacity)
+    (memory_settings, total_bbbuffer_capacity)
 }

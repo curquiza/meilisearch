@@ -379,7 +379,7 @@ fn criteria_ascdesc() {
         &mut wtxn,
         &index,
         &milli::ThreadPoolNoAbortBuilder::new().build().unwrap(),
-        config.grenad_parameters(),
+        config.memory_settings(),
         &db_fields_ids_map,
         new_fields_ids_map,
         primary_key,

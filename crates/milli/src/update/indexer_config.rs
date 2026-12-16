@@ -10,11 +10,11 @@ use crate::{EmbedderFailureModes, ThreadPoolNoAbortBuilder};
 
 /// The memory the indexer is allowed to use.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct GrenadParameters {
+pub struct IndexerMemorySettings {
     pub max_memory: Option<usize>,
 }
 
-impl GrenadParameters {
+impl IndexerMemorySettings {
     /// This function use the number of threads in the current threadpool to compute the value.
     ///
     /// This should be called inside of a rayon thread pool,
@@ -38,8 +38,8 @@ pub struct StaticIndexerConfig {
 }
 
 impl StaticIndexerConfig {
-    pub fn grenad_parameters(&self) -> GrenadParameters {
-        GrenadParameters { max_memory: self.max_memory }
+    pub fn memory_settings(&self) -> IndexerMemorySettings {
+        IndexerMemorySettings { max_memory: self.max_memory }
     }
 }
 
@@ -78,8 +78,8 @@ impl<'a> IndexerConfig<'a> {
         Self { static_indexer_config, runtime_features }
     }
 
-    pub fn grenad_parameters(&self) -> GrenadParameters {
-        self.static_indexer_config.grenad_parameters()
+    pub fn memory_settings(&self) -> IndexerMemorySettings {
+        self.static_indexer_config.memory_settings()
     }
 
     pub fn thread_pool(&self) -> &ThreadPoolNoAbort {

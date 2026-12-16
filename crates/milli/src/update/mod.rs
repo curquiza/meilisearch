@@ -9,7 +9,7 @@ pub use self::index_documents::{
     DocumentAdditionResult, IndexDocumentsMethod, MissingDocumentPolicy,
 };
 pub use self::indexer_config::{
-    GrenadParameters, IndexerConfig, RuntimeTogglableFeatures, S3SnapshotOptions,
+    IndexerConfig, IndexerMemorySettings, RuntimeTogglableFeatures, S3SnapshotOptions,
     StaticIndexerConfig,
 };
 pub use self::new::indexer::request_threads;
