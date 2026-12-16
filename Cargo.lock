@@ -2765,19 +2765,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
-name = "grenad"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e2ac9baf835ee2a7f0622a5617792ced6f65af25994078c343d429431ef2bbc"
-dependencies = [
- "bytemuck",
- "byteorder",
- "either",
- "rayon",
- "tempfile",
-]
-
-[[package]]
 name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4343,7 +4330,6 @@ dependencies = [
  "geo-types",
  "geojson",
  "geoutils",
- "grenad",
  "hannoy",
  "hashbrown 0.15.5",
  "heed",

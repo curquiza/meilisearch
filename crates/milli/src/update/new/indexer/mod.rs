@@ -1160,10 +1160,8 @@ fn indexer_memory_settings(
     // is because we still use the old indexer for the settings and it is highly impacted by the
     // max memory. So we keep the changes here and will remove these changes once we use the new
     // indexer to also index settings. Related to #5125 and #5141.
-    let grenad_parameters = GrenadParameters {
-        max_memory: grenad_parameters.max_memory.map(|mm| mm * 5 / 100),
-        ..grenad_parameters
-    };
+    let grenad_parameters =
+        GrenadParameters { max_memory: grenad_parameters.max_memory.map(|mm| mm * 5 / 100) };
 
     // 5% percent of the allocated memory for the extractors, or min 100MiB
     // 5% percent of the allocated memory for the bbqueues, or min 50MiB
@@ -1175,17 +1173,13 @@ fn indexer_memory_settings(
 
     let (grenad_parameters, total_bbbuffer_capacity) = grenad_parameters.max_memory.map_or(
         (
-            GrenadParameters {
-                max_memory: Some(minimum_total_extractors_capacity),
-                ..grenad_parameters
-            },
+            GrenadParameters { max_memory: Some(minimum_total_extractors_capacity) },
             minimum_total_bbbuffer_capacity,
         ), // 100 MiB by thread by default
         |max_memory| {
             let total_bbbuffer_capacity = max_memory.max(minimum_total_bbbuffer_capacity);
             let new_grenad_parameters = GrenadParameters {
                 max_memory: Some(max_memory.max(minimum_total_extractors_capacity)),
-                ..grenad_parameters
             };
             (new_grenad_parameters, total_bbbuffer_capacity)
         },

@@ -1,9 +1,5 @@
-use std::fs::File;
-use std::io::BufReader;
-
-use grenad::{CompressionType, Merger};
 use heed::types::Bytes;
-use heed::{BytesDecode, BytesEncode, Error, PutFlags, RoTxn, RwTxn};
+use heed::{BytesEncode, Error, RoTxn, RwTxn};
 use roaring::RoaringBitmap;
 
 use super::{clear_facet_levels, FACET_GROUP_SIZE, FACET_MIN_LEVEL_SIZE};
@@ -12,24 +8,19 @@ use crate::heed_codec::facet::{
     FacetGroupKey, FacetGroupKeyCodec, FacetGroupValue, FacetGroupValueCodec,
 };
 use crate::heed_codec::BytesRefCodec;
-use crate::update::del_add::{DelAdd, KvReaderDelAdd};
-use crate::update::index_documents::{create_writer, valid_lmdb_key, writer_into_reader};
-use crate::update::MergeDeladdCboRoaringBitmaps;
-use crate::{CboRoaringBitmapCodec, CboRoaringBitmapLenCodec, FieldId, Index, Result};
+use crate::update::{RunWriter, Runs};
+use crate::{FieldId, Index, Result};
 
 /// Algorithm to insert elememts into the `facet_id_(string/f64)_docids` databases
 /// by rebuilding the database "from scratch".
 ///
-/// First, the new elements are inserted into the level 0 of the database. Then, the
-/// higher levels are cleared and recomputed from the content of level 0.
+/// The higher levels are cleared and recomputed from the content of level 0.
 pub struct FacetsUpdateBulk<'i> {
     index: &'i Index,
     group_size: u8,
     min_level_size: u8,
     facet_type: FacetType,
     field_ids: Vec<FieldId>,
-    // None if level 0 does not need to be updated
-    delta_data: Option<Merger<BufReader<File>, MergeDeladdCboRoaringBitmaps>>,
 }
 
 impl<'i> FacetsUpdateBulk<'i> {
@@ -44,13 +35,12 @@ impl<'i> FacetsUpdateBulk<'i> {
             group_size: FACET_GROUP_SIZE,
             min_level_size: FACET_MIN_LEVEL_SIZE,
             facet_type,
-            delta_data: None,
         }
     }
 
     #[tracing::instrument(level = "trace", skip_all, target = "indexing::facets::bulk")]
     pub fn execute(self, wtxn: &mut heed::RwTxn<'_>) -> Result<()> {
-        let Self { index, field_ids, group_size, min_level_size, facet_type, delta_data } = self;
+        let Self { index, field_ids, group_size, min_level_size, facet_type } = self;
 
         let db = match facet_type {
             FacetType::String => {
@@ -61,7 +51,7 @@ impl<'i> FacetsUpdateBulk<'i> {
             }
         };
 
-        let inner = FacetsUpdateBulkInner { db, delta_data, group_size, min_level_size };
+        let inner = FacetsUpdateBulkInner { db, group_size, min_level_size };
 
         inner.update(wtxn, &field_ids)?;
 
@@ -70,108 +60,30 @@ impl<'i> FacetsUpdateBulk<'i> {
 }
 
 /// Implementation of `FacetsUpdateBulk` that is independent of milli's `Index` type
-pub(crate) struct FacetsUpdateBulkInner<R: std::io::Read + std::io::Seek> {
+pub(crate) struct FacetsUpdateBulkInner {
     pub db: heed::Database<'static, FacetGroupKeyCodec<BytesRefCodec>, FacetGroupValueCodec>,
-    pub delta_data: Option<Merger<R, MergeDeladdCboRoaringBitmaps>>,
     pub group_size: u8,
     pub min_level_size: u8,
 }
-impl<R: std::io::Read + std::io::Seek> FacetsUpdateBulkInner<R> {
-    pub fn update(mut self, wtxn: &mut RwTxn<'_>, field_ids: &[u16]) -> Result<()> {
-        self.update_level0(wtxn)?;
+impl FacetsUpdateBulkInner {
+    pub fn update(self, wtxn: &mut RwTxn<'_>, field_ids: &[u16]) -> Result<()> {
         clear_facet_levels(wtxn, &self.db.remap_data_type(), field_ids)?;
 
         for &field_id in field_ids.iter() {
             let level_readers = self.compute_levels_for_field_id(field_id, wtxn)?;
 
             for level_reader in level_readers {
-                let mut cursor = level_reader.into_cursor()?;
-                while let Some((k, v)) = cursor.move_on_next()? {
-                    self.db.remap_types::<Bytes, Bytes>().put(wtxn, k, v)?;
+                for mut cursor in level_reader.cursors() {
+                    while let Some((k, v)) = cursor.move_on_next() {
+                        self.db.remap_types::<Bytes, Bytes>().put(wtxn, k, v)?;
+                    }
                 }
             }
         }
         Ok(())
     }
 
-    fn update_level0(&mut self, wtxn: &mut RwTxn<'_>) -> Result<()> {
-        let delta_data = match self.delta_data.take() {
-            Some(x) => x,
-            None => return Ok(()),
-        };
-        if self.db.is_empty(wtxn)? {
-            let mut buffer = Vec::new();
-            let mut database = self.db.iter_mut(wtxn)?.remap_types::<Bytes, Bytes>();
-            let mut iter = delta_data.into_stream_merger_iter()?;
-            while let Some((key, value)) = iter.next()? {
-                if !valid_lmdb_key(key) {
-                    continue;
-                }
-                let value = KvReaderDelAdd::from_slice(value);
-
-                // DB is empty, it is safe to ignore Del operations
-                let Some(value) = value.get(DelAdd::Addition) else {
-                    continue;
-                };
-
-                buffer.clear();
-                // the group size for level 0
-                buffer.push(1);
-                // then we extend the buffer with the docids bitmap
-                buffer.extend_from_slice(value);
-                unsafe {
-                    database.put_current_with_options::<Bytes>(PutFlags::APPEND, key, &buffer)?
-                };
-            }
-        } else {
-            let mut buffer = Vec::new();
-            let database = self.db.remap_types::<Bytes, Bytes>();
-
-            let mut iter = delta_data.into_stream_merger_iter()?;
-            while let Some((key, value)) = iter.next()? {
-                if !valid_lmdb_key(key) {
-                    continue;
-                }
-
-                let value = KvReaderDelAdd::from_slice(value);
-
-                // the value is a CboRoaringBitmap, but I still need to prepend the
-                // group size for level 0 (= 1) to it
-                buffer.clear();
-                buffer.push(1);
-                // then we extend the buffer with the docids bitmap
-                match database.get(wtxn, key)? {
-                    Some(prev_value) => {
-                        // prev_value is the group size for level 0, followed by the previous bitmap.
-                        let old_bitmap = &prev_value[1..];
-                        CboRoaringBitmapCodec::merge_deladd_into(value, old_bitmap, &mut buffer)?;
-                    }
-                    None => {
-                        // it is safe to ignore the del in that case.
-                        let Some(value) = value.get(DelAdd::Addition) else {
-                            // won't put the key in DB as the value would be empty
-                            continue;
-                        };
-
-                        buffer.extend_from_slice(value);
-                    }
-                };
-                let new_bitmap = &buffer[1..];
-                // if the new bitmap is empty, let's remove it
-                if CboRoaringBitmapLenCodec::bytes_decode(new_bitmap).unwrap_or_default() == 0 {
-                    database.delete(wtxn, key)?;
-                } else {
-                    database.put(wtxn, key, &buffer)?;
-                }
-            }
-        }
-        Ok(())
-    }
-    fn compute_levels_for_field_id(
-        &self,
-        field_id: FieldId,
-        txn: &RoTxn<'_>,
-    ) -> Result<Vec<grenad::Reader<BufReader<File>>>> {
+    fn compute_levels_for_field_id(&self, field_id: FieldId, txn: &RoTxn<'_>) -> Result<Vec<Runs>> {
         let subwriters = self.compute_higher_levels(txn, field_id, 32, &mut |_, _| Ok(()))?;
 
         Ok(subwriters)
@@ -228,7 +140,7 @@ impl<R: std::io::Read + std::io::Seek> FacetsUpdateBulkInner<R> {
     /// Compute the content of the database levels from its level 0 for the given field id.
     ///
     /// ## Returns:
-    /// A vector of grenad::Reader. The reader at index `i` corresponds to the elements of level `i + 1`
+    /// A vector of runs. The runs at index `i` correspond to the elements of level `i + 1`
     /// that must be inserted into the database.
     #[allow(clippy::type_complexity)]
     fn compute_higher_levels<'t>(
@@ -237,7 +149,7 @@ impl<R: std::io::Read + std::io::Seek> FacetsUpdateBulkInner<R> {
         field_id: u16,
         level: u8,
         handle_group: &mut dyn FnMut(&[RoaringBitmap], &'t [u8]) -> Result<()>,
-    ) -> Result<Vec<grenad::Reader<BufReader<File>>>> {
+    ) -> Result<Vec<Runs>> {
         if level == 0 {
             self.read_level_0(rtxn, field_id, handle_group)?;
             // Level 0 is already in the database
@@ -248,7 +160,7 @@ impl<R: std::io::Read + std::io::Seek> FacetsUpdateBulkInner<R> {
         // once we have computed `level_group_size` elements, we give the left bound
         // of those elements, and their bitmaps, to the level above
 
-        let mut cur_writer = create_writer(CompressionType::None, None, tempfile::tempfile()?);
+        let mut cur_writer = RunWriter::new()?;
         let mut cur_writer_len: usize = 0;
 
         let mut group_sizes = vec![];
@@ -287,7 +199,7 @@ impl<R: std::io::Read + std::io::Seek> FacetsUpdateBulkInner<R> {
                     let value = FacetGroupValue { size: group_size, bitmap };
                     let value =
                         FacetGroupValueCodec::bytes_encode(&value).map_err(Error::Encoding)?;
-                    cur_writer.insert(key, value)?;
+                    cur_writer.insert(&key, &value)?;
                     cur_writer_len += 1;
                 }
                 Ok(())
@@ -315,13 +227,13 @@ impl<R: std::io::Read + std::io::Seek> FacetsUpdateBulkInner<R> {
                     .map_err(Error::Encoding)?;
                 let value = FacetGroupValue { size: group_size, bitmap };
                 let value = FacetGroupValueCodec::bytes_encode(&value).map_err(Error::Encoding)?;
-                cur_writer.insert(key, value)?;
+                cur_writer.insert(&key, &value)?;
                 cur_writer_len += 1;
             }
         }
         // if we inserted enough elements to reach the minimum level size, then we push the writer
         if cur_writer_len >= self.min_level_size as usize {
-            sub_writers.push(writer_into_reader(cur_writer)?);
+            sub_writers.push(cur_writer.into_runs()?);
         } else {
             // otherwise, if there are still leftover elements, we give them to the level above
             // this is necessary in order to get the union of all docids

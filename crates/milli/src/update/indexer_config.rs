@@ -3,22 +3,33 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use either::Either;
-use grenad::CompressionType;
 use serde::{Deserialize, Serialize};
 
-use super::GrenadParameters;
 use crate::thread_pool_no_abort::ThreadPoolNoAbort;
 use crate::{EmbedderFailureModes, ThreadPoolNoAbortBuilder};
+
+/// The memory the indexer is allowed to use.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GrenadParameters {
+    pub max_memory: Option<usize>,
+}
+
+impl GrenadParameters {
+    /// This function use the number of threads in the current threadpool to compute the value.
+    ///
+    /// This should be called inside of a rayon thread pool,
+    /// otherwise, it will take the global number of threads.
+    pub fn max_memory_by_thread(&self) -> Option<usize> {
+        self.max_memory.map(|max_memory| max_memory / rayon::current_num_threads())
+    }
+}
 
 #[derive(Debug)]
 pub struct StaticIndexerConfig {
     pub log_every_n: Option<usize>,
-    pub max_nb_chunks: Option<usize>,
     pub documents_chunk_size: Option<usize>,
     pub max_memory: Option<usize>,
     pub max_threads: Option<usize>,
-    pub chunk_compression_type: CompressionType,
-    pub chunk_compression_level: Option<u32>,
     pub thread_pool: ThreadPoolNoAbort,
     pub max_positions_per_attributes: Option<u32>,
     pub skip_index_budget: bool,
@@ -28,12 +39,7 @@ pub struct StaticIndexerConfig {
 
 impl StaticIndexerConfig {
     pub fn grenad_parameters(&self) -> GrenadParameters {
-        GrenadParameters {
-            chunk_compression_type: self.chunk_compression_type,
-            chunk_compression_level: self.chunk_compression_level,
-            max_memory: self.max_memory,
-            max_nb_chunks: self.max_nb_chunks,
-        }
+        GrenadParameters { max_memory: self.max_memory }
     }
 }
 
@@ -167,11 +173,8 @@ impl Default for StaticIndexerConfig {
             max_threads,
             thread_pool,
             log_every_n: None,
-            max_nb_chunks: None,
             documents_chunk_size: None,
             max_memory: None,
-            chunk_compression_type: CompressionType::None,
-            chunk_compression_level: None,
             max_positions_per_attributes: None,
             skip_index_budget: false,
             s3_snapshot_options: None,

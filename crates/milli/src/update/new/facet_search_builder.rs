@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashMap};
 
 use charabia::normalizer::NormalizerOption;
 use charabia::{Language, Normalize, StrDetection, Token};
-use grenad::Sorter;
 use heed::types::{Bytes, SerdeJson};
 use heed::{BytesDecode, BytesEncode, RoTxn, RwTxn};
 
@@ -12,7 +11,7 @@ use super::KvReaderDelAdd;
 use crate::attribute_patterns::PatternMatch;
 use crate::heed_codec::facet::FacetGroupKey;
 use crate::update::del_add::{DelAdd, KvWriterDelAdd};
-use crate::update::{create_sorter, MergeDeladdBtreesetString};
+use crate::update::{MergeDeladdBtreesetString, MergerIter, Sorter};
 use crate::{
     BEU16StrCodec, FieldId, FieldIdMapMissingEntry, FilterableAttributesFeatures,
     FilterableAttributesRule, GlobalFieldsIdsMap, Index, InternalError, LocalizedAttributesRule,
@@ -37,15 +36,7 @@ impl<'indexer> FacetSearchBuilder<'indexer> {
         filterable_attributes_rules: Vec<FilterableAttributesRule>,
     ) -> Self {
         let registered_facets = HashMap::new();
-        let normalized_facet_string_docids_sorter = create_sorter(
-            grenad::SortAlgorithm::Stable,
-            MergeDeladdBtreesetString,
-            grenad::CompressionType::None,
-            None,
-            None,
-            Some(0),
-            true,
-        );
+        let normalized_facet_string_docids_sorter = Sorter::new(MergeDeladdBtreesetString);
 
         Self {
             registered_facets,
@@ -90,7 +81,7 @@ impl<'indexer> FacetSearchBuilder<'indexer> {
 
         let key: (u16, &str) = (field_id, hyper_normalized_value.as_ref());
         let key_bytes = BEU16StrCodec::bytes_encode(&key).map_err(heed::Error::Encoding)?;
-        self.normalized_facet_string_docids_sorter.insert(key_bytes, &self.buffer)?;
+        self.normalized_facet_string_docids_sorter.insert(&key_bytes, &self.buffer)?;
 
         Ok(())
     }
@@ -135,17 +126,14 @@ impl<'indexer> FacetSearchBuilder<'indexer> {
     pub fn merge_and_write(self, index: &Index, wtxn: &mut RwTxn, rtxn: &RoTxn) -> Result<()> {
         tracing::trace!("merge facet strings for facet search: {:?}", self.registered_facets);
 
-        let reader = self.normalized_facet_string_docids_sorter.into_reader_cursors()?;
-        let mut builder = grenad::MergerBuilder::new(MergeDeladdBtreesetString);
-        builder.extend(reader);
-
+        let runs = self.normalized_facet_string_docids_sorter.into_runs()?;
         let database = index.facet_id_normalized_string_strings.remap_types::<Bytes, Bytes>();
 
-        let mut merger_iter = builder.build().into_stream_merger_iter()?;
         let mut current_field_id = None;
         let mut fst;
         let mut fst_merger_builder: Option<FstMergerBuilder> = None;
-        while let Some((key, deladd)) = merger_iter.next()? {
+        for result in MergerIter::new(runs.cursors(), MergeDeladdBtreesetString) {
+            let (key, deladd) = result?;
             let (field_id, normalized_facet_string) =
                 BEU16StrCodec::bytes_decode(key).map_err(heed::Error::Encoding)?;
 
@@ -167,7 +155,7 @@ impl<'indexer> FacetSearchBuilder<'indexer> {
             }
 
             let previous = database.get(rtxn, key)?;
-            let deladd: &KvReaderDelAdd = deladd.into();
+            let deladd = KvReaderDelAdd::from_slice(&deladd);
             let del = deladd.get(DelAdd::Deletion);
             let add = deladd.get(DelAdd::Addition);
 

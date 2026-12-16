@@ -5,7 +5,6 @@ This issue is about updating Meilisearch dependencies:
     - [ ] [heed](https://github.com/meilisearch/heed/)
     - [ ] [roaring-rs](https://github.com/RoaringBitmap/roaring-rs/)
     - [ ] [obkv](https://github.com/meilisearch/obkv)
-    - [ ] [grenad](https://github.com/meilisearch/grenad/)
     - [ ] [arroy](https://github.com/meilisearch/arroy/)
     - [ ] [segment](https://github.com/meilisearch/segment)
     - [ ] [bumparaw-collections](https://github.com/meilisearch/bumparaw-collections)

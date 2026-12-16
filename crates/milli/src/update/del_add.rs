@@ -5,7 +5,7 @@ pub type KvReaderDelAdd = obkv::KvReader<DelAdd>;
 
 /// DelAdd defines the new value to add in the database and old value to delete from the database.
 ///
-/// Its used in an OBKV to be serialized in grenad files.
+/// Its used in an OBKV to be serialized in temporary files.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialOrd, PartialEq, Debug)]
 pub enum DelAdd {

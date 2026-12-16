@@ -898,10 +898,7 @@ impl TryFrom<&IndexerOpts> for StaticIndexerConfig {
             max_threads: max_indexing_threads.0,
             max_positions_per_attributes: None,
             skip_index_budget: *skip_index_budget,
-            chunk_compression_type: Default::default(),
-            chunk_compression_level: Default::default(),
             documents_chunk_size: Default::default(),
-            max_nb_chunks: Default::default(),
             s3_snapshot_options: None,
             embedder_failure_modes: experimental_config_embedder_failure_modes,
         })

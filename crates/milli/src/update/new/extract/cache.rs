@@ -24,12 +24,12 @@
 //!
 //! When we encountered a miss in the other caches we must still try
 //! to find it in the spilled entries. This is the reason why we use
-//! a grenad sorter/reader so that we can seek "efficiently" for a key.
+//! a sorter so that we can seek "efficiently" for a key.
 //!
 //! ## More Detailled Algorithm
 //!
 //! Each sub-cache has an in-memory HashMap and some spilled
-//! lexicographically ordered entries on disk (grenad). We first iterate
+//! lexicographically ordered entries on disk. We first iterate
 //! over the spilled entries of all the caches at once by using a merge
 //! join algorithm. This algorithm will merge the entries by using its
 //! merge function.
@@ -56,16 +56,8 @@
 //! cache are directly spilled to disk: basically a key followed by a
 //! del/add bitmap. For the known keys we can keep modifying them in
 //! the materialized version in the cache: update the del/add bitmaps.
-//!
-//! For now we can use a grenad sorter for spilling even thought I think
-//! it's not the most efficient way (too many files open, sorting entries).
 
-use std::cmp::Ordering;
-use std::collections::binary_heap::PeekMut;
-use std::collections::BinaryHeap;
-use std::fs::File;
 use std::hash::BuildHasher;
-use std::io::BufReader;
 use std::{io, iter, mem};
 
 use bumpalo::Bump;
@@ -73,7 +65,6 @@ use bumparaw_collections::bbbul::{BitPacker, BitPacker4x};
 use bumparaw_collections::frozen::Freezable;
 use bumparaw_collections::map::FrozenMap;
 use bumparaw_collections::{Bbbul, FrozenBbbul};
-use grenad::ReaderCursor;
 use hashbrown::hash_map::RawEntryMut;
 use hashbrown::HashMap;
 use roaring::RoaringBitmap;
@@ -82,7 +73,7 @@ use rustc_hash::FxBuildHasher;
 use crate::update::del_add::{DelAdd, KvWriterDelAdd};
 use crate::update::new::thread_local::MostlySend;
 use crate::update::new::KvReaderDelAdd;
-use crate::update::MergeDeladdCboRoaringBitmaps;
+use crate::update::{MergeDeladdCboRoaringBitmaps, MergerIter, Runs, Sorter};
 use crate::{CboRoaringBitmapCodec, Result};
 
 /// A cache that stores bytes keys associated to CboDelAddRoaringBitmaps.
@@ -178,17 +169,16 @@ impl<'extractor> BalancedCaches<'extractor> {
         Ok(())
     }
 
-    pub fn freeze(&mut self, source_id: usize) -> Result<Vec<FrozenCache<'_, 'extractor>>> {
+    pub fn freeze(&mut self) -> Result<Vec<FrozenCache<'_, 'extractor>>> {
         match &mut self.caches {
             InnerCaches::Normal(NormalCaches { caches }) => caches
                 .iter_mut()
                 .enumerate()
                 .map(|(bucket_id, map)| {
                     Ok(FrozenCache {
-                        source_id,
                         bucket_id,
                         cache: FrozenMap::new(map),
-                        spilled: Vec::new(),
+                        spilled: Runs::default(),
                     })
                 })
                 .collect(),
@@ -197,14 +187,8 @@ impl<'extractor> BalancedCaches<'extractor> {
                 .zip(mem::take(spilled_entries))
                 .enumerate()
                 .map(|(bucket_id, (map, sorter))| {
-                    let spilled = sorter
-                        .into_reader_cursors()?
-                        .into_iter()
-                        .map(ReaderCursor::into_inner)
-                        .map(BufReader::new)
-                        .map(|bufreader| grenad::Reader::new(bufreader).map_err(Into::into))
-                        .collect::<Result<_>>()?;
-                    Ok(FrozenCache { source_id, bucket_id, cache: FrozenMap::new(map), spilled })
+                    let spilled = sorter.into_runs()?;
+                    Ok(FrozenCache { bucket_id, cache: FrozenMap::new(map), spilled })
                 })
                 .collect(),
         }
@@ -285,7 +269,7 @@ struct SpillingCaches<'extractor> {
             &'extractor Bump,
         >,
     >,
-    spilled_entries: Vec<grenad::Sorter<MergeDeladdCboRoaringBitmaps>>,
+    spilled_entries: Vec<Sorter<MergeDeladdCboRoaringBitmaps>>,
     deladd_buffer: Vec<u8>,
     cbo_buffer: Vec<u8>,
 }
@@ -302,14 +286,9 @@ impl<'extractor> SpillingCaches<'extractor> {
         >,
     ) -> SpillingCaches<'extractor> {
         SpillingCaches {
-            spilled_entries: iter::repeat_with(|| {
-                let mut builder = grenad::SorterBuilder::new(MergeDeladdCboRoaringBitmaps);
-                builder.dump_threshold(0);
-                builder.allow_realloc(false);
-                builder.build()
-            })
-            .take(caches.len())
-            .collect(),
+            spilled_entries: iter::repeat_with(|| Sorter::new(MergeDeladdCboRoaringBitmaps))
+                .take(caches.len())
+                .collect(),
             caches,
             deladd_buffer: Vec::new(),
             cbo_buffer: Vec::new(),
@@ -373,7 +352,7 @@ fn compute_bucket_from_hash(buckets: usize, hash: u64) -> usize {
 }
 
 fn spill_entry_to_sorter(
-    spilled_entries: &mut grenad::Sorter<MergeDeladdCboRoaringBitmaps>,
+    spilled_entries: &mut Sorter<MergeDeladdCboRoaringBitmaps>,
     deladd_buffer: &mut Vec<u8>,
     cbo_buffer: &mut Vec<u8>,
     key: &[u8],
@@ -406,12 +385,11 @@ fn spill_entry_to_sorter(
     }
 
     let bytes = value_writer.into_inner().unwrap();
-    spilled_entries.insert(key, bytes).map_err(Into::into)
+    spilled_entries.insert(key, bytes)
 }
 
 pub struct FrozenCache<'a, 'extractor> {
     bucket_id: usize,
-    source_id: usize,
     cache: FrozenMap<
         'a,
         'extractor,
@@ -419,7 +397,7 @@ pub struct FrozenCache<'a, 'extractor> {
         DelAddBbbul<'extractor, BitPacker4x>,
         FxBuildHasher,
     >,
-    spilled: Vec<grenad::Reader<BufReader<File>>>,
+    spilled: Runs,
 }
 
 pub fn transpose_and_freeze_caches<'a, 'extractor>(
@@ -428,8 +406,8 @@ pub fn transpose_and_freeze_caches<'a, 'extractor>(
     let width = caches.first().map(BalancedCaches::buckets).unwrap_or(0);
     let mut bucket_caches: Vec<_> = iter::repeat_with(Vec::new).take(width).collect();
 
-    for (thread_index, thread_cache) in caches.iter_mut().enumerate() {
-        for frozen in thread_cache.freeze(thread_index)? {
+    for thread_cache in caches.iter_mut() {
+        for frozen in thread_cache.freeze()? {
             bucket_caches[frozen.bucket_id].push(frozen);
         }
     }
@@ -448,72 +426,33 @@ where
     F: for<'a> FnMut(&'a [u8], DelAddRoaringBitmap) -> Result<()>,
 {
     let mut maps = Vec::new();
-    let mut heap = BinaryHeap::new();
+    let mut spilled = Vec::new();
     let mut current_bucket = None;
-    for FrozenCache { source_id, bucket_id, cache, spilled } in frozen {
+    for FrozenCache { bucket_id, cache, spilled: runs } in frozen {
         assert_eq!(*current_bucket.get_or_insert(bucket_id), bucket_id);
-        maps.push((source_id, cache));
-        for reader in spilled {
-            let mut cursor = reader.into_cursor()?;
-            if cursor.move_on_next()?.is_some() {
-                heap.push(Entry { cursor, source_id });
-            }
-        }
+        maps.push(cache);
+        spilled.push(runs);
     }
 
-    loop {
-        let mut first_entry = match heap.pop() {
-            Some(entry) => entry,
-            None => break,
-        };
-
-        let (first_key, first_value) = match first_entry.cursor.current() {
-            Some((key, value)) => (key, value),
-            None => break,
-        };
-
-        let mut output = DelAddRoaringBitmap::from_bytes(first_value)?;
-        while let Some(mut entry) = heap.peek_mut() {
-            if let Some((key, value)) = entry.cursor.current() {
-                if first_key != key {
-                    break;
-                }
-
-                let new = DelAddRoaringBitmap::from_bytes(value)?;
-                output = output.merge(new);
-                // When we are done we the current value of this entry move make
-                // it move forward and let the heap reorganize itself (on drop)
-                if entry.cursor.move_on_next()?.is_none() {
-                    PeekMut::pop(entry);
-                }
-            }
-        }
+    let cursors = spilled.iter().flat_map(Runs::cursors);
+    for result in MergerIter::new(cursors, MergeDeladdCboRoaringBitmaps) {
+        let (key, value) = result?;
+        let mut output = DelAddRoaringBitmap::from_bytes(&value)?;
 
         // Once we merged all of the spilled bitmaps we must also
         // fetch the entries from the non-spilled entries (the HashMaps).
-        for (source_id, map) in maps.iter_mut() {
-            debug_assert!(
-                !(map.get_mut(first_key).is_some() && first_entry.source_id == *source_id),
-                "A thread should not have spiled a key that has been inserted in the cache"
-            );
-            if first_entry.source_id != *source_id {
-                if let Some(new) = map.get_mut(first_key) {
-                    output.union_and_clear_bbbul(new);
-                }
+        for map in maps.iter_mut() {
+            if let Some(new) = map.get_mut(key) {
+                output.union_and_clear_bbbul(new);
             }
         }
 
         // We send the merged entry outside.
-        (f)(first_key, output)?;
-
-        // Don't forget to put the first entry back into the heap.
-        if first_entry.cursor.move_on_next()?.is_some() {
-            heap.push(first_entry);
-        }
+        (f)(key, output)?;
     }
 
     // Then manage the content on the HashMap entries that weren't taken (mem::take).
-    while let Some((_, mut map)) = maps.pop() {
+    while let Some(mut map) = maps.pop() {
         // Make sure we don't try to work with entries already managed by the spilled
         let mut ordered_entries: Vec<_> =
             map.iter_mut().filter(|(_, bbbul)| !bbbul.is_empty()).collect();
@@ -523,7 +462,7 @@ where
             let mut output = DelAddRoaringBitmap::empty();
             output.union_and_clear_bbbul(bbbul);
 
-            for (_, rhs) in maps.iter_mut() {
+            for rhs in maps.iter_mut() {
                 if let Some(new) = rhs.get_mut(key) {
                     output.union_and_clear_bbbul(new);
                 }
@@ -535,33 +474,6 @@ where
     }
 
     Ok(())
-}
-
-struct Entry<R> {
-    cursor: ReaderCursor<R>,
-    source_id: usize,
-}
-
-impl<R> Ord for Entry<R> {
-    fn cmp(&self, other: &Entry<R>) -> Ordering {
-        let skey = self.cursor.current().map(|(k, _)| k);
-        let okey = other.cursor.current().map(|(k, _)| k);
-        skey.cmp(&okey).then(self.source_id.cmp(&other.source_id)).reverse()
-    }
-}
-
-impl<R> Eq for Entry<R> {}
-
-impl<R> PartialEq for Entry<R> {
-    fn eq(&self, other: &Entry<R>) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl<R> PartialOrd for Entry<R> {
-    fn partial_cmp(&self, other: &Entry<R>) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 pub struct DelAddBbbul<'bump, B> {
@@ -667,25 +579,6 @@ impl DelAddRoaringBitmap {
                 add.extend(block);
             }
         }
-    }
-
-    pub fn merge(self, rhs: DelAddRoaringBitmap) -> DelAddRoaringBitmap {
-        let DelAddRoaringBitmap { del, add } = self;
-        let DelAddRoaringBitmap { del: ndel, add: nadd } = rhs;
-
-        let del = match (del, ndel) {
-            (None, None) => None,
-            (None, Some(del)) | (Some(del), None) => Some(del),
-            (Some(del), Some(ndel)) => Some(del | ndel),
-        };
-
-        let add = match (add, nadd) {
-            (None, None) => None,
-            (None, Some(add)) | (Some(add), None) => Some(add),
-            (Some(add), Some(nadd)) => Some(add | nadd),
-        };
-
-        DelAddRoaringBitmap { del, add }
     }
 
     pub fn apply_to(&self, documents_ids: &mut RoaringBitmap, modified_docids: &mut RoaringBitmap) {
