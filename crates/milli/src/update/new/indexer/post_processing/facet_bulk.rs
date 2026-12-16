@@ -1,19 +1,15 @@
-use std::fs::File;
-use std::io::BufReader;
 use std::{iter, mem};
 
-use grenad::CompressionType;
 use heed::types::{Bytes, LazyDecode};
 use heed::{Database, RwTxn};
 use rayon::prelude::*;
 use roaring::MultiOps;
-use tempfile::tempfile;
 
 use crate::facet::FacetType;
 use crate::heed_codec::facet::{FacetGroupKey, FacetGroupKeyCodec, FacetGroupValueCodec};
 use crate::heed_codec::BytesRefCodec;
 use crate::update::facet::{FACET_GROUP_SIZE, FACET_MIN_LEVEL_SIZE};
-use crate::update::{create_writer, writer_into_reader};
+use crate::update::{RunWriter, Runs};
 use crate::{CboRoaringBitmapCodec, FieldId, Index};
 
 /// Generate the facet level based on the level 0.
@@ -45,16 +41,17 @@ pub fn generate_facet_levels(
     while {
         let mut level_size = 0;
         let level = base_level.checked_add(1).unwrap();
-        for reader in compute_level(wtxn, db, field_id, base_level)? {
-            let mut cursor = reader.into_cursor()?;
-            while let Some((left_bound, facet_group_value)) = cursor.move_on_next()? {
-                level_size += 1;
-                let key = FacetGroupKey { field_id, level, left_bound };
-                debug_assert!(
-                    db.get(wtxn, &key).transpose().is_none(),
-                    "entry must not be there and must have already been deleted: {key:?}"
-                );
-                db.remap_data_type::<Bytes>().put(wtxn, &key, facet_group_value)?;
+        for runs in compute_level(wtxn, db, field_id, base_level)? {
+            for mut cursor in runs.cursors() {
+                while let Some((left_bound, facet_group_value)) = cursor.move_on_next() {
+                    level_size += 1;
+                    let key = FacetGroupKey { field_id, level, left_bound };
+                    debug_assert!(
+                        db.get(wtxn, &key).transpose().is_none(),
+                        "entry must not be there and must have already been deleted: {key:?}"
+                    );
+                    db.remap_data_type::<Bytes>().put(wtxn, &key, facet_group_value)?;
+                }
             }
         }
 
@@ -68,13 +65,13 @@ pub fn generate_facet_levels(
 }
 
 /// Compute the groups of facets from the provided base level
-/// and write the content into different grenad files.
+/// and write the content into different temporary files.
 fn compute_level(
     wtxn: &heed::RwTxn,
     db: Database<FacetGroupKeyCodec<BytesRefCodec>, LazyDecode<FacetGroupValueCodec>>,
     field_id: FieldId,
     base_level: u8,
-) -> Result<Vec<grenad::Reader<BufReader<File>>>, crate::Error> {
+) -> Result<Vec<Runs>, crate::Error> {
     let thread_count = rayon::current_num_threads();
     let rtxns = iter::repeat_with(|| wtxn.nested_read_txn())
         .take(thread_count)
@@ -96,7 +93,7 @@ fn compute_level(
         .into_par_iter()
         .enumerate()
         .map(|(thread_id, rtxn)| {
-            let mut writer = tempfile().map(|f| create_writer(CompressionType::None, None, f))?;
+            let mut writer = RunWriter::new()?;
 
             let mut left_bound = None;
             let mut group_docids = Vec::new();
@@ -145,7 +142,7 @@ fn compute_level(
                 writer.insert(left_bound, &ser_buffer)?;
             }
 
-            writer_into_reader(writer)
+            writer.into_runs().map_err(Into::into)
         })
         .collect()
 }

@@ -176,7 +176,7 @@ mod test {
             fields_ids_map_store: &fields_ids_map_store,
             must_stop_processing: &MustStopProcessing::default(),
             progress: &Progress::quiet(),
-            grenad_parameters: &Default::default(),
+            memory_settings: &Default::default(),
             embedder_failure_modes: EmbedderFailureModes::default(),
         };
 

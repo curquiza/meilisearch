@@ -318,7 +318,7 @@ impl WordDocidsExtractors {
         };
         let extractor_data = WordDocidsExtractorData {
             tokenizer: document_tokenizer,
-            max_memory_by_thread: indexing_context.grenad_parameters.max_memory_by_thread(),
+            max_memory_by_thread: indexing_context.memory_settings.max_memory_by_thread(),
             buckets: rayon::current_num_threads(),
             searchable_attributes: indexing_context.index.user_defined_searchable_fields(&rtxn)?,
         };
@@ -564,7 +564,7 @@ impl WordDocidsExtractors {
 
         let extractor_data = WordDocidsSettingsExtractorsData {
             tokenizers,
-            max_memory_by_thread: indexing_context.grenad_parameters.max_memory_by_thread(),
+            max_memory_by_thread: indexing_context.memory_settings.max_memory_by_thread(),
             buckets: rayon::current_num_threads(),
             settings_delta,
         };

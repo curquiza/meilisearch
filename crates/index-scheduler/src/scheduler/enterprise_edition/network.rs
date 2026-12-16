@@ -565,7 +565,7 @@ impl IndexScheduler {
             index_wtxn,
             index,
             pool,
-            indexer_config.grenad_parameters(),
+            indexer_config.memory_settings(),
             &fields_ids_map,
             new_fields_ids_map,
             None, // document deletion never changes primary key

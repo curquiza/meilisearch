@@ -1,18 +1,19 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use grenad::MergeFunction;
-
 use crate::heed_codec::CboRoaringBitmapCodec;
 use crate::update::del_add::{DelAdd, KvReaderDelAdd, KvWriterDelAdd};
 use crate::Result;
+
+/// Merges the values of the entries sharing the same key.
+pub trait MergeFunction {
+    fn merge<'a>(&self, key: &[u8], values: &[Cow<'a, [u8]>]) -> Result<Cow<'a, [u8]>>;
+}
 
 /// Do a union of all the CboRoaringBitmaps in the values.
 pub struct MergeCboRoaringBitmaps;
 
 impl MergeFunction for MergeCboRoaringBitmaps {
-    type Error = crate::Error;
-
     fn merge<'a>(&self, _key: &[u8], values: &[Cow<'a, [u8]>]) -> Result<Cow<'a, [u8]>> {
         if values.len() == 1 {
             Ok(values[0].clone())
@@ -29,8 +30,6 @@ impl MergeFunction for MergeCboRoaringBitmaps {
 pub struct MergeDeladdCboRoaringBitmaps;
 
 impl MergeFunction for MergeDeladdCboRoaringBitmaps {
-    type Error = crate::Error;
-
     fn merge<'a>(&self, _key: &[u8], values: &[Cow<'a, [u8]>]) -> Result<Cow<'a, [u8]>> {
         if values.len() == 1 {
             Ok(values[0].clone())
@@ -65,8 +64,6 @@ impl MergeFunction for MergeDeladdCboRoaringBitmaps {
 pub struct MergeDeladdBtreesetString;
 
 impl MergeFunction for MergeDeladdBtreesetString {
-    type Error = crate::Error;
-
     fn merge<'a>(&self, _key: &[u8], values: &[Cow<'a, [u8]>]) -> Result<Cow<'a, [u8]>> {
         if values.len() == 1 {
             Ok(values[0].clone())

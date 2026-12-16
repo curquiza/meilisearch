@@ -11,7 +11,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::constants::{RESERVED_GEOJSON_FIELD_NAME, RESERVED_GEO_FIELD_NAME};
-use crate::documents::{self, DocumentsBatchCursorError};
+use crate::documents;
 use crate::thread_pool_no_abort::CaughtPanic;
 use crate::vector::settings::EmbeddingSettings;
 use crate::{CriterionError, DocumentId, FieldId, Object, SortError};
@@ -54,10 +54,6 @@ pub enum InternalError {
     Fst(#[from] fst::Error),
     #[error(transparent)]
     DocumentsError(#[from] documents::Error),
-    #[error("invalid compression type have been specified to grenad")]
-    GrenadInvalidCompressionType,
-    #[error("invalid grenad file with an invalid version format")]
-    GrenadInvalidFormatVersion,
     #[error("invalid merge while processing {process}")]
     IndexingMergingKeys { process: &'static str },
     #[error(transparent)]
@@ -597,33 +593,6 @@ error_from_sub_error! {
     SerializationError => InternalError,
     Box<GeoError> => UserError,
     CriterionError => UserError,
-}
-
-impl<E> From<grenad::Error<E>> for Error
-where
-    Error: From<E>,
-{
-    fn from(error: grenad::Error<E>) -> Error {
-        match error {
-            grenad::Error::Io(error) => Error::IoError(error),
-            grenad::Error::Merge(error) => Error::from(error),
-            grenad::Error::InvalidCompressionType => {
-                Error::InternalError(InternalError::GrenadInvalidCompressionType)
-            }
-            grenad::Error::InvalidFormatVersion => {
-                Error::InternalError(InternalError::GrenadInvalidFormatVersion)
-            }
-        }
-    }
-}
-
-impl From<DocumentsBatchCursorError> for Error {
-    fn from(error: DocumentsBatchCursorError) -> Error {
-        match error {
-            DocumentsBatchCursorError::Grenad(e) => Error::from(e),
-            DocumentsBatchCursorError::SerdeJson(e) => Error::from(InternalError::from(e)),
-        }
-    }
 }
 
 impl From<Infallible> for Error {

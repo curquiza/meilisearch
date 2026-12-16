@@ -96,7 +96,7 @@ impl WordPairProximityDocidsExtractor {
         let extractor_data = WordPairProximityDocidsExtractorData {
             tokenizer: document_tokenizer,
             searchable_attributes: indexing_context.index.user_defined_searchable_fields(&rtxn)?,
-            max_memory_by_thread: indexing_context.grenad_parameters.max_memory_by_thread(),
+            max_memory_by_thread: indexing_context.memory_settings.max_memory_by_thread(),
             buckets: rayon::current_num_threads(),
         };
         let datastore = ThreadLocal::new();
@@ -319,7 +319,7 @@ impl WordPairProximityDocidsExtractor {
 
         let extractor_data = WordPairProximityDocidsSettingsExtractorData {
             tokenizers,
-            max_memory_by_thread: indexing_context.grenad_parameters.max_memory_by_thread(),
+            max_memory_by_thread: indexing_context.memory_settings.max_memory_by_thread(),
             buckets: rayon::current_num_threads(),
             settings_delta,
         };

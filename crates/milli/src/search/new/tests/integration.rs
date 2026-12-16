@@ -102,7 +102,7 @@ pub fn setup_search_index_with_criteria(criteria: &[Criterion], shards: Option<S
         &mut wtxn,
         &index,
         &crate::ThreadPoolNoAbortBuilder::new().build().unwrap(),
-        config.grenad_parameters(),
+        config.memory_settings(),
         &db_fields_ids_map,
         new_fields_ids_map,
         primary_key,

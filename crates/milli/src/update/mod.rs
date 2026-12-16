@@ -9,7 +9,8 @@ pub use self::index_documents::{
     DocumentAdditionResult, IndexDocumentsMethod, MissingDocumentPolicy,
 };
 pub use self::indexer_config::{
-    IndexerConfig, RuntimeTogglableFeatures, S3SnapshotOptions, StaticIndexerConfig,
+    IndexerConfig, IndexerMemorySettings, RuntimeTogglableFeatures, S3SnapshotOptions,
+    StaticIndexerConfig,
 };
 pub use self::new::indexer::request_threads;
 pub use self::new::{ChannelCongestion, EmbedderFailureModes};

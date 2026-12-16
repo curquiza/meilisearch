@@ -86,7 +86,7 @@ pub fn settings_change_extract<
         fields_ids_map_store,
         must_stop_processing,
         progress,
-        grenad_parameters: _,
+        memory_settings: _,
         embedder_failure_modes: _,
     }: IndexingContext<'fid, 'indexer, 'index>,
     extractor_allocs: &'extractor mut ThreadLocal<FullySend<Bump>>,

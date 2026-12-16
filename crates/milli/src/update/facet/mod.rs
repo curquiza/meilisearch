@@ -308,7 +308,6 @@ pub(crate) mod test_helpers {
     use std::marker::PhantomData;
     use std::rc::Rc;
 
-    use grenad::MergerBuilder;
     use heed::types::Bytes;
     use heed::{BytesDecode, BytesEncode, CommitOrAbort, Env, RoTxn, RwTxn, WithoutTls};
     use roaring::RoaringBitmap;
@@ -320,9 +319,6 @@ pub(crate) mod test_helpers {
     use crate::heed_codec::BytesRefCodec;
     use crate::search::facet::get_highest_level;
     use crate::snapshot_tests::display_bitmap;
-    use crate::update::del_add::{DelAdd, KvWriterDelAdd};
-    use crate::update::index_documents::MergeDeladdCboRoaringBitmaps;
-    use crate::CboRoaringBitmapCodec;
 
     /// Utility function to generate a string whose position in a lexicographically
     /// ordered list is `i`.
@@ -397,27 +393,16 @@ pub(crate) mod test_helpers {
         ) where
             for<'c> <BoundCodec as BytesEncode<'c>>::EItem: Sized,
         {
-            let mut new_data = vec![];
-            let mut writer = grenad::Writer::new(&mut new_data);
             for ((field_id, left_bound), docids) in els {
                 let left_bound_bytes = BoundCodec::bytes_encode(left_bound).unwrap().into_owned();
                 let key: FacetGroupKey<&[u8]> =
                     FacetGroupKey { field_id: *field_id, level: 0, left_bound: &left_bound_bytes };
-                let key = FacetGroupKeyCodec::<BytesRefCodec>::bytes_encode(&key).unwrap();
-                let mut inner_writer = KvWriterDelAdd::memory();
-                let value = CboRoaringBitmapCodec::bytes_encode(docids).unwrap();
-                inner_writer.insert(DelAdd::Addition, value).unwrap();
-                writer.insert(&key, inner_writer.into_inner().unwrap()).unwrap();
+                let value = FacetGroupValue { size: 1, bitmap: docids.clone() };
+                self.content.put(wtxn, &key, &value).unwrap();
             }
-            writer.finish().unwrap();
-            let reader = grenad::Reader::new(std::io::Cursor::new(new_data)).unwrap();
-            let mut builder = MergerBuilder::new(MergeDeladdCboRoaringBitmaps);
-            builder.push(reader.into_cursor().unwrap());
-            let merger = builder.build();
 
             let update = FacetsUpdateBulkInner {
                 db: self.content,
-                delta_data: Some(merger),
                 group_size: self.group_size.get(),
                 min_level_size: self.min_level_size.get(),
             };

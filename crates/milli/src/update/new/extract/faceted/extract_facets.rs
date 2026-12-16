@@ -30,7 +30,7 @@ use crate::update::new::steps::IndexingStep;
 use crate::update::new::thread_local::{FullySend, ThreadLocal};
 use crate::update::new::{DocumentChange, DocumentIdentifiers};
 use crate::update::settings::SettingsDelta;
-use crate::update::GrenadParameters;
+use crate::update::IndexerMemorySettings;
 use crate::{
     DocumentId, Error, FieldId, FieldIdMapMissingEntry, FilterableAttributesRule,
     GlobalFieldsIdsMap, InternalError, PatternMatch, Result, UserError, MAX_FACET_VALUE_LENGTH,
@@ -38,7 +38,7 @@ use crate::{
 
 pub struct FacetedExtractorData<'a, 'b> {
     sender: &'a FieldIdDocidFacetSender<'a, 'b>,
-    grenad_parameters: &'a GrenadParameters,
+    memory_settings: &'a IndexerMemorySettings,
     buckets: usize,
     filterable_attributes: &'a [FilterableAttributesRule],
     sortable_fields: &'a HashSet<String>,
@@ -53,7 +53,7 @@ impl<'extractor> Extractor<'extractor> for FacetedExtractorData<'_, '_> {
     fn init_data(&self, extractor_alloc: &'extractor Bump) -> Result<Self::Data> {
         Ok(RefCell::new(BalancedCaches::new_in(
             self.buckets,
-            self.grenad_parameters.max_memory_by_thread(),
+            self.memory_settings.max_memory_by_thread(),
             extractor_alloc,
         )))
     }
@@ -541,7 +541,7 @@ impl FacetedDocidsExtractor {
             let _entered = span.enter();
 
             let extractor = FacetedExtractorData {
-                grenad_parameters: indexing_context.grenad_parameters,
+                memory_settings: indexing_context.memory_settings,
                 buckets: rayon::current_num_threads(),
                 sender,
                 filterable_attributes: &filterable_attributes,
@@ -581,7 +581,7 @@ impl FacetedDocidsExtractor {
         let datastore = ThreadLocal::new();
         let extractor = FacetsSettingsExtractorsData {
             fid_docid_facet_sender,
-            max_memory_by_thread: indexing_context.grenad_parameters.max_memory_by_thread(),
+            max_memory_by_thread: indexing_context.memory_settings.max_memory_by_thread(),
             buckets: rayon::current_num_threads(),
             settings_delta,
         };
